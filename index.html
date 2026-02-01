@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CRYPTLINK</title>
+<style>
+:root { --g:#00ff66; --y:#ffee55; --r:#ff3355; }
+
+body { background:#000; color:var(--g); font-family:monospace; margin:0; padding:10px; }
+#crt { animation:flicker .12s infinite; text-shadow:0 0 6px rgba(0,255,100,.6); position:relative; }
+@keyframes flicker {0%{opacity:1}50%{opacity:.96}100%{opacity:1}}
+#crt::before {
+  content:"";
+  position:fixed; inset:0; pointer-events:none;
+  background:repeating-linear-gradient(to bottom,
+    rgba(255,255,255,0.03),
+    rgba(255,255,255,0.03) 1px,
+    transparent 1px,
+    transparent 3px);
+  mix-blend-mode: overlay;
+}
+.glitch { animation: glitch 0.25s steps(2,end); }
+@keyframes glitch {
+  0% { transform: translate(0); filter:none }
+  20% { transform: translate(-2px,1px); filter:hue-rotate(15deg) }
+  40% { transform: translate(2px,-1px); filter:saturate(180%) }
+  60% { transform: translate(-1px,2px); filter:hue-rotate(-15deg) }
+  100% { transform: none; filter:none }
+}
+#privacyBar { border:1px solid var(--g); padding:6px; margin-bottom:6px; font-size:12px; background:#010; }
+.safe { color:var(--g) } .warn { color:var(--y) } .danger { color:var(--r) }
+#chat { border:2px solid var(--g); background:#020; height:45vh; overflow-y:auto; padding:6px; }
+.msg { margin-bottom:4px }
+.me { color:var(--g) } .them { color:var(--y) } .sys { color:#66ffee }
+#typing { font-size:12px; height:14px }
+input,button { width:100%; margin-top:6px; padding:10px; background:#000; border:1px solid var(--g); color:var(--g); font-family:monospace; }
+button.danger { border-color:var(--r); color:var(--r); }
+#bootBarContainer { width:100%; height:8px; border:1px solid var(--g); margin-bottom:6px; background:#010; }
+#bootBar { height:100%; width:0%; background:var(--g); transition:width 0.1s linear; }
+.file-preview { max-width:100%; border:1px solid var(--g); margin-top:4px; }
+</style>
+</head>
+<body>
+<div id="crt">
+  <h2>CRYPTLINK</h2>
+  <div id="bootBarContainer"><div id="bootBar"></div></div>
+  <div id="privacyBar">🔒 Privacy Mode: <span id="privacyState">CHECKING…</span></div>
+  <div id="chat"></div>
+  <div id="typing"></div>
+  <input id="msg" placeholder="message…" autocomplete="off" />
+  <input id="fileInput" type="file" style="margin-top:4px;" />
+  <button onclick="send()">SEND</button>
+  <button class="danger" onclick="panicWipe()">💣 PANIC WIPE</button>
+</div>
+
+<audio id="snd" src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA="></audio>
+
+<script>
+(async()=>{
+
+/* ------------------- Boot Animation ------------------- */
+const bootBar=$("#bootBar");
+function animateBoot(){return new Promise(resolve=>{let p=0;const i=setInterval(()=>{p+=Math.random()*5;if(p>=100){p=100;clearInterval(i);resolve();}bootBar.style.width=p+"%";},100);});}
+function crtBootSound(){const ctx=new (window.AudioContext||window.webkitAudioContext)();const click=ctx.createOscillator();const clickGain=ctx.createGain();click.type="square";click.frequency.setValueAtTime(80,ctx.currentTime);clickGain.gain.setValueAtTime(0.15,ctx.currentTime);clickGain.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.05);click.connect(clickGain).connect(ctx.destination);click.start();click.stop(ctx.currentTime+0.06);const osc=ctx.createOscillator();const gain=ctx.createGain();osc.type="sawtooth";osc.frequency.setValueAtTime(60,ctx.currentTime);osc.frequency.exponentialRampToValueAtTime(14000,ctx.currentTime+0.9);gain.gain.setValueAtTime(0.001,ctx.currentTime);gain.gain.exponentialRampToValueAtTime(0.05,ctx.currentTime+0.2);gain.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+1.1);osc.connect(gain).connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+1.2);}
+window.addEventListener("click",()=>{crtBootSound()},{once:true});
+
+/* ------------------- Helpers ------------------- */
+const $ = s=>document.querySelector(s);
+const chat=$("#chat"), typing=$("#typing"), snd=$("#snd");
+function add(text, cls="sys"){const d=document.createElement("div");d.className="msg "+cls;d.textContent=text;chat.appendChild(d);chat.scrollTop=1e9;snd.currentTime=0;snd.play();setTimeout(()=>d.remove(),15000);}
+function glitchPulse(){const el=$("#crt");el.classList.add("glitch");setTimeout(()=>el.classList.remove("glitch"),300);}
+
+/* ------------------- Privacy / Tor ------------------- */
+const privacyState=$("#privacyState");
+const onTor = navigator.userAgent.includes("TorBrowser")||(navigator.doNotTrack==="1"&&screen.width===1000);
+if(onTor){privacyState.textContent="TOR DETECTED";privacyState.className="safe";}
+else{privacyState.textContent="NOT ON TOR / VPN";privacyState.className="warn";}
+
+/* ------------------- Room + Key ------------------- */
+if(!location.hash){const room=crypto.randomUUID();const key=crypto.getRandomValues(new Uint8Array(32));location.hash=`1:${room}:${btoa(String.fromCharCode(...key))}`;}
+const [v, roomId, key64]=location.hash.slice(1).split(":");
+const keyBytes=Uint8Array.from(atob(key64),c=>c.charCodeAt(0));
+const cryptoKey = await crypto.subtle.importKey("raw",keyBytes,"AES-GCM",false,["encrypt","decrypt"]);
+
+/* ------------------- Crypto ------------------- */
+async function encrypt(obj){const iv=crypto.getRandomValues(new Uint8Array(12));const data=new TextEncoder().encode(JSON.stringify(obj));const enc=await crypto.subtle.encrypt({name:"AES-GCM",iv},cryptoKey,data);return {v:1,iv:[...iv],d:[...new Uint8Array(enc)]};}
+async function decrypt(payload){if(payload.v!==1)throw"version mismatch";const dec=await crypto.subtle.decrypt({name:"AES-GCM",iv:new Uint8Array(payload.iv)},cryptoKey,new Uint8Array(payload.d));return JSON.parse(new TextDecoder().decode(dec));}
+
+/* ------------------- Nickname ------------------- */
+const nick=prompt("Nickname?")||"anon";
+
+/* ------------------- Signaling ------------------- */
+const sig=new WebSocket("wss://echo.websocket.events");
+
+/* ------------------- Mesh ------------------- */
+const peers={};
+function makePeer(id,offerer){
+  if(peers[id]) return peers[id];
+  const pc=new RTCPeerConnection({
+    iceTransportPolicy:"relay",
+    iceServers:[
+      {urls:"turn:openrelay.metered.ca:80",username:"openrelayproject",credential:"openrelayproject"},
+      {urls:"turn:openrelay.metered.ca:443",username:"openrelayproject",credential:"openrelayproject"}
+    ]
+  });
+  const dc=pc.createDataChannel("chat");
+  const receiveBuffer = {}; // for files
+  const fileMeta = {};
+
+  dc.onmessage=async e=>{
+    const msg=await decrypt(JSON.parse(e.data));
+    if(msg.t==="pad")return;
+    if(msg.t==="typing"){typing.textContent=id+" typing…";setTimeout(()=>typing.textContent="",700);return;}
+    if(msg.t==="file-chunk"){
+      const {fid, chunk, total, type, name} = msg;
+      if(!receiveBuffer[fid]) receiveBuffer[fid]=[];
+      receiveBuffer[fid].push(new Uint8Array(chunk));
+      fileMeta[fid]={type,name,total};
+      if(receiveBuffer[fid].length===total){
+        const blob = new Blob(receiveBuffer[fid],{type:type});
+        const url = URL.createObjectURL(blob);
+        const media = type.startsWith("video/") ? document.createElement("video") : document.createElement("img");
+        media.src=url; if(type.startsWith("video/")) media.controls=true; media.className="file-preview";
+        chat.appendChild(media); chat.scrollTop=1e9;
+        snd.currentTime=0; snd.play(); glitchPulse();
+        setTimeout(()=>{media.remove(); URL.revokeObjectURL(url); delete receiveBuffer[fid]; delete fileMeta[fid];},15000);
+      }
+      return;
+    }
+    add(id+": "+msg.m,"them"); glitchPulse();
+  };
+  pc.onicecandidate=e=>{if(!e.candidate&&pc.localDescription) signal(id,pc.localDescription);};
+  peers[id]={pc,dc};
+  if(offerer) pc.createOffer().then(o=>pc.setLocalDescription(o));
+  return peers[id];
+}
+function signal(to,sdp){sig.send(JSON.stringify(encrypt({room:roomId,from:nick,to,sdp})));}
+sig.onmessage=async e=>{
+  let msg; try{msg=await decrypt(JSON.parse(e.data));}catch{return;}
+  if(msg.room!==roomId||msg.from===nick)return;
+  const peer=makePeer(msg.from,false);
+  await peer.pc.setRemoteDescription(msg.sdp);
+  if(msg.sdp.type==="offer"){const ans=await peer.pc.createAnswer();await peer.pc.setLocalDescription(ans);signal(msg.from,peer.pc.localDescription);}
+};
+sig.onopen=()=>{add("connected (relay-only)","sys");glitchPulse(); makePeer("mesh",true);};
+
+/* ------------------- Messaging ------------------- */
+window.send=async()=>{
+  const input=$("#msg"); if(!input.value)return;
+  const payload=await encrypt({m:input.value});
+  Object.values(peers).forEach(p=>{if(p.dc.readyState==="open")p.dc.send(JSON.stringify(payload));});
+  add("you: "+input.value,"me"); input.value="";
+};
+$("#msg").oninput=async()=>{const payload=await encrypt({t:"typing"});Object.values(peers).forEach(p=>{if(p.dc.readyState==="open")p.dc.send(JSON.stringify(payload));});};
+
+/* ------------------- File Upload ------------------- */
+$("#fileInput").addEventListener("change",async e=>{
+  const file = e.target.files[0]; if(!file) return;
+  const arrayBuffer = await file.arrayBuffer();
+  const chunkSize = 16*1024;
+  const total = Math.ceil(arrayBuffer.byteLength/chunkSize);
+  const fid = crypto.randomUUID();
+  for(let i=0;i<total;i++){
+    const chunk = arrayBuffer.slice(i*chunkSize,(i+1)*chunkSize);
+    const payload = await encrypt({t:"file-chunk",fid,chunk:[...new Uint8Array(chunk)],total,type:file.type,name:file.name});
+    Object.values(peers).forEach(p=>{if(p.dc.readyState==="open") p.dc.send(JSON.stringify(payload));});
+  }
+  add("you sent a file: "+file.name,"me");
+});
+
+/* ------------------- Traffic Padding ------------------- */
+setInterval(async()=>{
+  const payload=await encrypt({t:"pad",n:crypto.getRandomValues(new Uint8Array(16))});
+  Object.values(peers).forEach(p=>{if(p.dc.readyState==="open")p.dc.send(JSON.stringify(payload));});
+},2000);
+
+/* ------------------- Panic Wipe ------------------- */
+window.panicWipe=()=>{glitchPulse(); chat.innerHTML=""; typing.textContent=""; Object.values(peers).forEach(p=>{try{p.dc.close();p.pc.close();}catch{}}); add("PANIC WIPE EXECUTED","sys");};
+
+/* ------------------- Animate Boot ------------------- */
+await animateBoot(); add("SYSTEM ONLINE","sys"); glitchPulse();
+
+})();
+</script>
+</body>
+</html>
